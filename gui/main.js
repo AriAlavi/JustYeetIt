@@ -9,6 +9,7 @@ async function loadHosts() {
         var host = hosts[i];
         host_elem = document.createElement("div");
         host_elem.classList.add('host');
+        if (loadingFiles) host_elem.classList.add("disabled");
         host_elem.innerText = host;
         host_elem.id = host;
         host_parent.appendChild(host_elem);
@@ -189,17 +190,21 @@ function renderTree(node, parentElem, depth, pathPrefix) {
     }
 }
 
+let loadingFiles = false;
+
 async function getFiles(ip) {
-    files = await eel.getFiles(ip)();
-    files_parent = document.getElementById("files");
-
-    const tree = buildTree(files);
-    renderTree(tree, files_parent, 0, "");
-
-    for (let elem of document.getElementsByClassName("host")) {
-        elem.classList.remove("disabled");
+    loadingFiles = true;
+    try {
+        const files = await eel.getFiles(ip)();
+        const tree = buildTree(files);
+        renderTree(tree, document.getElementById("files"), 0, "");
+        return files;
+    } finally {
+        loadingFiles = false;
+        for (const elem of document.getElementsByClassName("host")) {
+            elem.classList.remove("disabled");
+        }
     }
-    return files;
 }
 
 async function addFolderToQueue(folder_name, ip) {

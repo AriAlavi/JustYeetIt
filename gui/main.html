@@ -252,7 +252,7 @@
     let selected_ip = null;
     document.addEventListener('click', function (e) {
         if (!e.target || e.target.classList.contains("disabled")) {
-
+            return;
         }
         if (e.target.classList.contains("host")) {
             selected_ip = e.target.id;
