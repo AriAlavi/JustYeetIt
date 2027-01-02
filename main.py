@@ -17,16 +17,20 @@ USERS_CONNECTED = None
 SERVER_PROCESS = None
 MANAGER = None
 PORT = 5003
-NOT_HOSTING = {"mode": None, "ip": None}
-HOSTING = NOT_HOSTING  # mode is "custom" or "public" while the server runs
+# mode is "custom" or "public" while hosting.
+NOT_HOSTING = {"mode": None, "ip": None, "changing": False, "error": None}
+HOSTING = NOT_HOSTING
 OPENED_ROUTER = None  # The router on which this app has, or may have, opened the port
 OPENED_FOR_CERTAIN = False  # If not, the port may belong to another computer
 HOSTING_LOCK = threading.Lock()
+CLOSING = False  # Set when the app closes, so that no new server starts
 
 
 def startServer(ip):
     """Return once the server is listening, or raise if it cannot."""
     global SERVER_PROCESS
+    if CLOSING:
+        raise OSError("The app is closing")
     status, server_end = multiprocessing.Pipe()
     process = multiprocessing.Process(
         target=server,
@@ -35,6 +39,10 @@ def startServer(ip):
     SERVER_PROCESS = process
     process.start()
     try:
+        if CLOSING:
+            # The app may have tried to stop this process before it had started.
+            SERVER_PROCESS = process
+            raise OSError("The app is closing")
         deadline = time.monotonic() + 30
         while not status.poll(0.5):
             if not process.is_alive():
@@ -63,7 +71,10 @@ def stopServer():
         if process.is_alive():
             process.kill()
             process.join()
-    USERS_CONNECTED[0] = 0
+    try:
+        USERS_CONNECTED[0] = 0
+    except Exception as e:  # The process that holds the count may be gone too.
+        print("Could not reset the user count: {}".format(e))
 
 
 def closePublicPort():
@@ -81,13 +92,13 @@ def closePublicPort():
 
 def closeLeftoverPort():
     """Close a port left open by an earlier run that did not exit cleanly."""
-    with HOSTING_LOCK:
-        if OPENED_ROUTER:
-            return
-        try:
-            upnp.close_own_port(upnp.find_router(), PORT)
-        except Exception as e:
-            print("Could not check for a leftover port mapping: {}".format(e))
+    try:
+        router = upnp.find_router()  # Slow, so do not make other changes wait.
+        with HOSTING_LOCK:
+            if not OPENED_ROUTER:
+                upnp.close_own_port(router, PORT)
+    except Exception as e:
+        print("Could not check for a leftover port mapping: {}".format(e))
 
 
 def hostCustom(ip):
@@ -122,8 +133,8 @@ def hostPublic():
 def changeHosting(mode, ip):
     global HOSTING
     with HOSTING_LOCK:
-        HOSTING = NOT_HOSTING
-        error = None
+        HOSTING = {"mode": mode, "ip": ip, "changing": True, "error": None}
+        host, error = None, None
         try:
             stopServer()
             try:
@@ -135,15 +146,42 @@ def changeHosting(mode, ip):
                 # A port that is still open would expose this server publicly.
                 if OPENED_ROUTER and ip in (OPENED_ROUTER.lanaddr, "0.0.0.0"):
                     raise OSError(error)
-                HOSTING = {"mode": mode, "ip": hostCustom(ip)}
+                host = hostCustom(ip)
             elif mode == "public":
-                HOSTING = {"mode": mode, "ip": hostPublic()}
+                host = hostPublic()
                 error = None
+            process = SERVER_PROCESS
+            if host and not process:
+                # Closing the app stops the server without waiting for this change.
+                host = None
+                raise OSError("The app is closing")
         except Exception as e:
             error = str(e) or type(e).__name__
         if error:
             print("Hosting error: {}".format(error))
-        return {**HOSTING, "error": error}
+        HOSTING = {**NOT_HOSTING, "error": error}
+        if host:
+            HOSTING.update(mode=mode, ip=host)
+            threading.Thread(target=watchServer, args=(process,), daemon=True).start()
+        return HOSTING
+
+
+def watchServer(process):
+    """Update the state if the server ends without being asked to."""
+    global HOSTING
+    process.join()
+    with HOSTING_LOCK:
+        if process is not SERVER_PROCESS:
+            return  # It was stopped or replaced.
+        HOSTING = {**NOT_HOSTING, "changing": True}  # Closing the port can be slow.
+        error = "The server stopped unexpectedly"
+        stopServer()
+        try:
+            closePublicPort()
+        except Exception as e:
+            error += ". Port {} may still be open on the router: {}".format(PORT, e)
+        print("Hosting error: {}".format(error))
+        HOSTING = {**NOT_HOSTING, "error": error}
 
 
 @eel.expose
@@ -153,15 +191,10 @@ def setHosting(mode, ip=None):
     return gevent.get_hub().threadpool.apply(changeHosting, (mode, ip))
 
 
-def settledHosting():
-    with HOSTING_LOCK:
-        return HOSTING
-
-
 @eel.expose
 def getHosting():
-    """Return the current hosting, after waiting for any change in progress."""
-    return gevent.get_hub().threadpool.apply(settledHosting)
+    """Return the current hosting, or the requested one while it is changing."""
+    return HOSTING
 
 
 @eel.expose
@@ -275,6 +308,7 @@ def main():
     global SERVER_KILL
     global USERS_CONNECTED
     global MANAGER
+    global CLOSING
     print("Starting setup...")
     setup()
     print("Setup complete")
@@ -308,6 +342,7 @@ def main():
             eel.sleep(120)
     finally:
         action_queue.put({"function": "stop", "args": ()})
+        CLOSING = True
         stopServer()
         if p.is_alive():
             p.terminate()
