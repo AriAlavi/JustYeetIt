@@ -97,12 +97,31 @@ function hostingEffects() {
     document.getElementById("hostIP").placeholder = "";
     document.getElementById("hostingServer").hidden = false;
     document.getElementsByClassName("connected")[0].hidden = false;
+    document.getElementById("publicAccessArea").hidden = false;
+}
+
+function showPublicAccess(ip) {
+    document.getElementById("publicAccess").checked = Boolean(ip);
+    document.getElementById("publicIP").innerText = ip || "";
+}
+
+async function setPublicAccess() {
+    const checkbox = document.getElementById("publicAccess");
+    const enabled = checkbox.checked;
+    checkbox.disabled = true;
+    const ip = await eel.setPublicAccess(enabled)();
+    checkbox.disabled = false;
+    showPublicAccess(ip);
+    if (Boolean(ip) != enabled) {
+        alert("Failed to " + (enabled ? "enable" : "disable") + " public access!");
+    }
 }
 
 async function checkHosting() {
     hosting = await eel.checkHosting()();
     if (hosting) {
         hostingEffects();
+        showPublicAccess(await eel.getPublicAccess()());
     }
 }
 

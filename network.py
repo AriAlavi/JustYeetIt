@@ -173,6 +173,8 @@ class Server:
         while bytes_got < data_length:
             bytes_to_get = min(BYTES_PER_TICK, data_length - bytes_got)
             current = await r.read(bytes_to_get)
+            if not current:
+                raise ConnectionResetError("Client disconnected mid-request")
             chunks.append(current)
             bytes_got += len(current)
         return (b"".join(chunks)).decode()
@@ -217,8 +219,10 @@ class Server:
         file_path = os.path.abspath(
             os.path.join(FILES_LOCATION, file_name.replace("/", os.sep))
         )
-        assert file_path.startswith(files_root + os.sep) or file_path == files_root
-        assert os.path.isfile(file_path)
+        if not file_path.startswith(files_root + os.sep):
+            raise ValueError("Requested path is outside the shared folder")
+        if not os.path.isfile(file_path):
+            raise FileNotFoundError("Requested file does not exist")
         return file_path
 
     async def sendFile(self, r, w):
@@ -269,21 +273,44 @@ class Server:
         while True:
             eel.sleep(60)
 
-    async def run(self, host_ip, port, kill, USER_COUNT):
+    async def setPublicHost(self, host_ip):
+        """Also listen on host_ip, or stop doing so when it is None."""
+        if self.public_server:
+            self.public_server.close()
+            self.public_server = None
+        if host_ip and self.HOST_IP in (host_ip, "0.0.0.0"):
+            await self.main_server  # Raises if the original bind failed.
+        elif host_ip:
+            self.public_server = await asyncio.start_server(
+                self._handle_client, host_ip, self.PORT
+            )
+
+    async def answerControl(self, control):
+        host_ip = control.recv()
+        try:
+            await self.setPublicHost(host_ip)
+            control.send((host_ip, None))
+        except OSError as error:
+            control.send((host_ip, str(error)))
+
+    async def run(self, host_ip, port, kill, USER_COUNT, control):
         from download_queue import Interrupt
 
         self.HOST_IP = host_ip
         self.PORT = port
+        self.public_server = None
         self.interrupt = kill
         self.connection_q = ConnectionQ(USER_COUNT)
         print("Ready to receive connections on {}:{}".format(self.HOST_IP, self.PORT))
-        server_task = asyncio.ensure_future(
+        self.main_server = asyncio.ensure_future(
             asyncio.start_server(self._handle_client, self.HOST_IP, self.PORT)
         )
         user_count_task = asyncio.ensure_future(self.connection_q.run())
         while self.interrupt.empty():
+            if control.poll():
+                await self.answerControl(control)
             await asyncio.sleep(0)
-        server_task.cancel()
+        self.main_server.cancel()
         user_count_task.cancel()
         print("Shutting down server...")
         sys.exit(1)
@@ -521,12 +548,14 @@ class Client:
         return self.recvInt(s)
 
 
-def server(host_ip, port, kill, USER_COUNT):
+def server(host_ip, port, kill, USER_COUNT, control):
     server = Server()
     event_loop = asyncio.get_event_loop()
-    run_app = asyncio.ensure_future(server.run(host_ip, port, kill, USER_COUNT))
     try:
-        event_loop.run_forever()
+        # Also ends, with an error, when the app is killed and its queues vanish.
+        event_loop.run_until_complete(
+            server.run(host_ip, port, kill, USER_COUNT, control)
+        )
     except:
         sys.exit(1)
 
