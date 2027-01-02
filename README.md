@@ -33,7 +33,7 @@ Google Drive places a 15GB cap on downloads/day and requires two transfers inste
 Well, isn't it nice knowing you can restart your PC and even turn it off whenever you want? My PC is near my bed and I cannot fall asleep easily when it's on. If there's a huge file transfer to be had that cannot be finished in one day, pausing is required.
 
 # Why Hamachi?
-This program is made to not require port forwarding and I don't know UPnP. It only works when computers are on the same network. If you have alternative ways to put your friends on the same network as you, go ahead and use your method. I found Hamchi works best for me.
+This program is made to not require port forwarding. Without "Public access", it only works when computers are on the same network. If you have alternative ways to put your friends on the same network as you, go ahead and use your method. I found Hamchi works best for me.
 
 
 # Why Windows?

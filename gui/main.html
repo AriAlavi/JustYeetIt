@@ -197,8 +197,8 @@
 </style>
 
 <div class="main" style="height: 99%; display: flex;">
-    <div class="hostArea" style="height: 100%; flex: 1">
-        <div style="height: 70%">
+    <div class="hostArea" style="height: 100%; flex: 1; display: flex; flex-direction: column;">
+        <div style="flex: 1; min-height: 0; overflow-y: auto;">
             <div class="topHostArea" style="width: 100%; font-size: 24px;" align="center">
                 Hosts
             </div>
@@ -211,7 +211,7 @@
 
             </div>
         </div>
-        <div style="height: 30%; border: 1px solid black;" align="center">
+        <div style="min-height: 30%; padding-bottom: 4px; border: 1px solid black;" align="center">
             <div style="font-size: 20px; margin-top: 4px;">Host Server</div>
             <form style="width: 100%;" onsubmit="hostServer(); return false;">
                 <input id="hostIP" type="text" minlength="7" maxlength="15" size="15"
@@ -223,6 +223,10 @@
             </div>
             <div class="connected" style="margin-top: 10%;" hidden>
                 Connected users: <span id="connected"></span>
+            </div>
+            <div id="publicAccessArea" style="margin-top: 4px;" hidden>
+                <label><input id="publicAccess" type="checkbox" onchange="setPublicAccess()">Public access</label>
+                <div id="publicIP" style="font-size: 12px;"></div>
             </div>
 
         </div>

@@ -2,16 +2,23 @@ from network import *
 from hosts import *
 from download_queue import *
 import eel
+import gevent
 import multiprocessing
 import threading
 import ctypes
 import sys
 import os
+import time
+import upnp
 
 SERVER_KILL = None
 USERS_CONNECTED = None
 SERVER_PROCESS = None
+SERVER_CONTROL = None
 MANAGER = None
+PORT = 5003
+PUBLIC_ACCESS = None  # (router, public IP) while the port is open
+PUBLIC_ACCESS_LOCK = threading.Lock()
 
 
 @eel.expose
@@ -20,17 +27,111 @@ def hostServer(server_ip):
     global SERVER_KILL
     global USERS_CONNECTED
     global SERVER_PROCESS
+    global SERVER_CONTROL
     try:
         # server(server_ip, 5003)
+        SERVER_CONTROL, server_end = multiprocessing.Pipe()
         SERVER_PROCESS = multiprocessing.Process(
-            target=server, args=(server_ip, 5003, SERVER_KILL, USERS_CONNECTED)
+            target=server,
+            args=(server_ip, PORT, SERVER_KILL, USERS_CONNECTED, server_end),
         )
         hosting = True
         SERVER_PROCESS.start()
+        threading.Thread(target=closeLeftoverPublicAccess, daemon=True).start()
         return True
     except Exception as e:
         print(e)
         return False
+
+
+def setPublicHost(lan_ip):
+    SERVER_CONTROL.send(lan_ip)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if SERVER_CONTROL.poll(0.5):
+            answered_ip, error = SERVER_CONTROL.recv()
+            if answered_ip != lan_ip:
+                continue  # A late answer to a request that timed out.
+            if error:
+                raise OSError(error)
+            return
+        if not SERVER_PROCESS.is_alive():
+            raise OSError("The server is not running")
+    raise TimeoutError("The server did not respond")
+
+
+def stopPublicHost():
+    try:
+        setPublicHost(None)
+    except Exception as e:
+        print("Failed to stop listening on the LAN address: {}".format(e))
+
+
+def closeLeftoverPublicAccess():
+    with PUBLIC_ACCESS_LOCK:
+        if PUBLIC_ACCESS:
+            return
+        try:
+            upnp.close_own_port(upnp.find_router(), PORT)
+        except Exception as e:
+            print("Could not check for a leftover port mapping: {}".format(e))
+
+
+def openPublicAccess():
+    global PUBLIC_ACCESS
+    with PUBLIC_ACCESS_LOCK:
+        if PUBLIC_ACCESS:
+            return PUBLIC_ACCESS[1]
+        try:
+            router = upnp.find_router()
+            public_ip = upnp.get_public_ip(router)
+            try:
+                # The hosted address may be a VPN's, which the router cannot reach.
+                setPublicHost(router.lanaddr)
+                upnp.open_port(router, PORT)
+            except Exception:
+                stopPublicHost()
+                # The router may have opened the port even though it reported an error.
+                upnp.close_own_port(router, PORT)
+                raise
+        except Exception as e:
+            print("Failed to enable public access: {}".format(e))
+            return None
+        PUBLIC_ACCESS = (router, public_ip)
+        return public_ip
+
+
+def closePublicAccess():
+    """Return None, or the public IP if the port could not be closed."""
+    global PUBLIC_ACCESS
+    with PUBLIC_ACCESS_LOCK:
+        if not PUBLIC_ACCESS:
+            return None
+        router, public_ip = PUBLIC_ACCESS
+        stopPublicHost()  # Works even if the router no longer responds.
+        try:
+            try:
+                upnp.close_port(router, PORT)
+            except Exception:
+                # The router may have moved since, for example by restarting.
+                upnp.close_own_port(upnp.find_router(), PORT)
+        except Exception as e:
+            print("Failed to disable public access: {}".format(e))
+            return public_ip
+        PUBLIC_ACCESS = None
+        return None
+
+
+@eel.expose
+def setPublicAccess(enabled):
+    # Router calls take seconds, so keep them off the thread that serves the UI.
+    action = openPublicAccess if enabled else closePublicAccess
+    return gevent.get_hub().threadpool.apply(action)
+
+
+@eel.expose
+def getPublicAccess():
+    return PUBLIC_ACCESS[1] if PUBLIC_ACCESS else None
 
 
 @eel.expose
@@ -198,6 +299,8 @@ def main():
             if p.is_alive():
                 p.kill()
                 p.join()
+        # After the server is gone, so a slow router cannot keep it running.
+        closePublicAccess()
         MANAGER.shutdown()
         print("Execution complete")
 
