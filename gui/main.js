@@ -192,6 +192,11 @@ function renderTree(node, parentElem, depth, pathPrefix) {
 
 let loadingFiles = false;
 
+eel.expose(showFileListError);
+function showFileListError(message) {
+    alert(message);
+}
+
 async function getFiles(ip) {
     loadingFiles = true;
     try {
@@ -309,7 +314,10 @@ async function refreshQueue() {
 
 
         q_elem_time = document.createElement('div');
-        q_elem_time.innerText = intToTimeString(q_json['remains'])
+        if (q_json.path_error) q_elem_time.style.whiteSpace = "normal";
+        q_elem_time.innerText = q_json.path_error
+            ? "Blocked: " + q_json.path_error + ". Fix the path and resume."
+            : intToTimeString(q_json['remains']);
 
         q_elem.appendChild(q_elem_data);
         q_elem.appendChild(q_elem_time);
