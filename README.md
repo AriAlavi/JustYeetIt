@@ -6,7 +6,7 @@ How do I use this? (Transfer files to a friend)
 1. Get justyettit.exe
 2. Get LogMeInHamachi 
 3. Create a LogMeInHamachi network and have your friend join
-4. Hamachi host should copy his IPv4 address and paste it into the "Host" section, then press enter
+4. Hamachi host should enable "Host server", select "Custom", paste his Hamachi IPv4 address, then press enter
 5. Friend reciving file should copy the host IPv4 address and paste it into the "Hosts" section, then press enter
 6. Host should put file to be transfered in the now appeared /files folder
 7. Friend should click on the host's IP in the hosts section to see all host files in the /files folder. Click on the IP again to refresh
@@ -33,7 +33,7 @@ Google Drive places a 15GB cap on downloads/day and requires two transfers inste
 Well, isn't it nice knowing you can restart your PC and even turn it off whenever you want? My PC is near my bed and I cannot fall asleep easily when it's on. If there's a huge file transfer to be had that cannot be finished in one day, pausing is required.
 
 # Why Hamachi?
-This program is made to not require port forwarding. Without "Public access", it only works when computers are on the same network. If you have alternative ways to put your friends on the same network as you, go ahead and use your method. I found Hamchi works best for me.
+This program is made to not require port forwarding. Unless you host in "Public" mode, which opens a port on your router using UPnP, it only works when computers are on the same network. If you have alternative ways to put your friends on the same network as you, go ahead and use your method. I found Hamchi works best for me.
 
 
 # Why Windows?
