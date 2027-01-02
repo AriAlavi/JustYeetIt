@@ -38,28 +38,14 @@ class TestBufferSize(unittest.TestCase):
     def test_equilibrium(self):
         b = BufferSize(1024)
         sizes = []
-        for i in range(1, 10): #1 - 9
-            sizes.append(b.getSize())
-            b.addHistory(1/i)
-
-        sizes.append(b.getSize())
-        b.addHistory(.15)
-        sizes.append(b.getSize())
-        b.addHistory(.15)
-        sizes.append(b.getSize())
-        b.addHistory(.15)
-        sizes.append(b.getSize())
-        b.addHistory(.1)
-        sizes.append(b.getSize())
-        b.addHistory(.1)
-        sizes.append(b.getSize())
-        b.addHistory(.1)
-        sizes.append(b.getSize())
-        b.addHistory(.09)
-        sizes.append(b.getSize())
-        b.addHistory(.09)
-        sizes.append(b.getSize())
-        b.addHistory(.09)
+        # Buffer sizes are ranked by time per byte, so describe each transfer by its
+        # cost in seconds per KiB and scale it by the buffer size in use.
+        costs_per_kib = [1/i for i in range(1, 10)] #1 - 9
+        costs_per_kib += [.15] * 3 + [.1] * 3 + [.09] * 3
+        for cost in costs_per_kib:
+            size = b.getSize()
+            sizes.append(size)
+            b.addHistory(cost * size / 1024)
 
         expected = [1024, 1024, 1024, 2048, 2048, 2048, 1024 *4, 1024 *4, 1024 *4, 1024 *8 , 1024 *8, 1024 *8, 1024 *6, 1024 *6, 1024 *6, 1024 *5, 1024 *5, 1024 *5]
         self.assertEqual(sizes, expected)   
