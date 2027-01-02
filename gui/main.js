@@ -92,37 +92,158 @@ async function removeHost(IP) {
     loadHosts();
 }
 
-function hostingEffects() {
-    document.getElementById("hostIP").disabled = true;
-    document.getElementById("hostIP").placeholder = "";
-    document.getElementById("hostingServer").hidden = false;
-    document.getElementsByClassName("connected")[0].hidden = false;
-    document.getElementById("publicAccessArea").hidden = false;
+const IPV4 = /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+
+// What the user has chosen. The server follows it through applyHosting().
+const hostChoice = { enabled: false, mode: "custom", customIP: "" };
+// What the server is doing. mode is null while it is not hosting.
+// Unknown until loadHosting() finishes, which enables the switch.
+let hosting = null;
+let applyingHosting = false;
+let requestedHosting = null;
+let queuedStop = null;
+let connectedUsers = 0;
+
+function wantedHosting() {
+    if (hostChoice.enabled && hostChoice.mode == "public") return { mode: "public", ip: null };
+    if (hostChoice.enabled && hostChoice.customIP) return { mode: "custom", ip: hostChoice.customIP };
+    return { mode: null, ip: null };
 }
 
-function showPublicAccess(ip) {
-    document.getElementById("publicAccess").checked = Boolean(ip);
-    document.getElementById("publicIP").innerText = ip || "";
+function sameHosting(a, b) {
+    // The public address is detected, so only the mode matters.
+    return a.mode == b.mode && (a.mode != "custom" || a.ip == b.ip);
 }
 
-async function setPublicAccess() {
-    const checkbox = document.getElementById("publicAccess");
-    const enabled = checkbox.checked;
-    checkbox.disabled = true;
-    const ip = await eel.setPublicAccess(enabled)();
-    checkbox.disabled = false;
-    showPublicAccess(ip);
-    if (Boolean(ip) != enabled) {
-        alert("Failed to " + (enabled ? "enable" : "disable") + " public access!");
+function renderHosting() {
+    if (!hosting) return;
+    const { enabled, mode } = hostChoice;
+    const isPublic = mode == "public";
+    const live = !applyingHosting && hosting.mode != null;
+    const publicIP = live && hosting.mode == "public" ? hosting.ip : null;
+
+    document.getElementById("hostEnabled").setAttribute("aria-checked", enabled);
+    document.getElementById("hostEnabledText").innerText = enabled ? "Enabled" : "Disabled";
+    document.getElementById("hostDisabled").hidden = enabled;
+    document.getElementById("hostSettings").hidden = !enabled;
+    document.getElementById("hostFooter").hidden = !enabled;
+
+    document.getElementById("customMode").setAttribute("aria-pressed", !isPublic);
+    document.getElementById("publicMode").setAttribute("aria-pressed", isPublic);
+    document.getElementById("hostAddressLabel").innerText = isPublic ? "Public IPv4" : "Custom IPv4";
+    document.getElementById("hostIP").hidden = isPublic;
+    const output = document.getElementById("publicIP");
+    output.hidden = !isPublic;
+    const address = publicIP || "Detecting\u2026";
+    // Rewriting the same text would clear the user's selection.
+    if (output.innerText != address) output.innerText = address;
+    output.classList.toggle("pending", !publicIP);
+    document.getElementById("copyPublicIP").hidden = !publicIP;
+
+    let status = "Not hosting";
+    if (applyingHosting) {
+        status = wantedHosting().mode ? "Starting\u2026" : "Stopping\u2026";
+    } else if (live) {
+        status = connectedUsers + " connected user" + (connectedUsers == 1 ? "" : "s");
+    }
+    document.getElementById("hostStatus").innerText = status;
+}
+
+// Choices made while the server is changing are picked up once it is done.
+async function applyHosting() {
+    if (applyingHosting) {
+        // Queue the stop now, so that it happens even if the page reloads.
+        if (!queuedStop && !sameHosting(wantedHosting(), requestedHosting)) {
+            queuedStop = eel.setHosting(null)();
+        }
+        return;
+    }
+    applyingHosting = true;
+    let error = null;
+    try {
+        while (!sameHosting(wantedHosting(), hosting)) {
+            const wanted = requestedHosting = wantedHosting();
+            renderHosting();
+            let result = await eel.setHosting(wanted.mode, wanted.ip)();
+            const superseded = queuedStop != null;
+            if (superseded) {
+                result = await queuedStop;
+                queuedStop = null;
+            }
+            hosting = { mode: result.mode, ip: result.ip };
+            error = result.error;
+            if (!superseded && !sameHosting(wanted, hosting) && sameHosting(wanted, wantedHosting())) {
+                // Leave a custom address on screen so it can be corrected.
+                if (wanted.mode == "public") {
+                    hostChoice.enabled = false;
+                } else {
+                    hostChoice.customIP = "";
+                    document.getElementById("hostIP").setAttribute("aria-invalid", true);
+                }
+            }
+        }
+    } finally {
+        applyingHosting = false;
+        queuedStop = null;
+        renderHosting();
+    }
+    if (error) {
+        // Let the panel repaint before the alert blocks the page.
+        await sleep(50);
+        alert((hosting.mode ? "Hosting, but there was a problem.\n" : "Not hosting.\n") + error);
     }
 }
 
-async function checkHosting() {
-    hosting = await eel.checkHosting()();
-    if (hosting) {
-        hostingEffects();
-        showPublicAccess(await eel.getPublicAccess()());
+function toggleHosting() {
+    hostChoice.enabled = !hostChoice.enabled;
+    renderHosting();
+    applyHosting();
+}
+
+function setHostMode(mode) {
+    hostChoice.mode = mode;
+    renderHosting();
+    if (mode == "custom") document.getElementById("hostIP").focus();
+    applyHosting();
+}
+
+function commitHostIP() {
+    const input = document.getElementById("hostIP");
+    const ip = input.value.trim();
+    const valid = IPV4.test(ip);
+    if (ip && !valid) input.setAttribute("aria-invalid", true);
+    hostChoice.customIP = valid ? ip : "";
+    applyHosting();
+}
+
+async function copyPublicIP() {
+    try {
+        await navigator.clipboard.writeText(hosting.ip);
+    } catch {
+        alert("Could not copy the address. Select it to copy it yourself.");
+        return;
     }
+    const showCopied = (copied) => {
+        document.getElementById("copyIcon").style.display = copied ? "none" : "";
+        document.getElementById("copiedIcon").style.display = copied ? "" : "none";
+    };
+    showCopied(true);
+    await sleep(1600);
+    showCopied(false);
+}
+
+async function loadHosting() {
+    hosting = await eel.getHosting()();
+    if (hosting.mode) {
+        hostChoice.enabled = true;
+        hostChoice.mode = hosting.mode;
+        if (hosting.mode == "custom") {
+            hostChoice.customIP = hosting.ip;
+            document.getElementById("hostIP").value = hosting.ip;
+        }
+    }
+    document.getElementById("hostEnabled").disabled = false;
+    renderHosting();
 }
 
 function clearFiles() {
@@ -248,18 +369,6 @@ async function addToQueue(file_name, ip) {
     await eel.addToQueue(file_name, ip, 5003)();
 }
 
-
-function hostServer() {
-    IP = document.getElementById("hostIP").value;
-    eel.hostServer(IP)(function (res) {
-        if (res == false) {
-            document.getElementById("hostIP").disabled = false;
-            alert("Failed to start server!")
-        }
-    });
-    hostingEffects();
-}
-
 async function refreshQueue() {
     q_parent = document.getElementById("queue");
     queue_objs = await getQueue();
@@ -363,8 +472,8 @@ async function removeQueue(uniqueHash) {
 async function updateConnected() {
     while (true) {
         await sleep(1000);
-        var count = await getUserCount();
-        document.getElementById("connected").innerText = count;
+        connectedUsers = await getUserCount();
+        renderHosting();
     }
 
 }

@@ -273,44 +273,26 @@ class Server:
         while True:
             eel.sleep(60)
 
-    async def setPublicHost(self, host_ip):
-        """Also listen on host_ip, or stop doing so when it is None."""
-        if self.public_server:
-            self.public_server.close()
-            self.public_server = None
-        if host_ip and self.HOST_IP in (host_ip, "0.0.0.0"):
-            await self.main_server  # Raises if the original bind failed.
-        elif host_ip:
-            self.public_server = await asyncio.start_server(
-                self._handle_client, host_ip, self.PORT
-            )
-
-    async def answerControl(self, control):
-        host_ip = control.recv()
-        try:
-            await self.setPublicHost(host_ip)
-            control.send((host_ip, None))
-        except OSError as error:
-            control.send((host_ip, str(error)))
-
-    async def run(self, host_ip, port, kill, USER_COUNT, control):
+    async def run(self, host_ip, port, kill, USER_COUNT, status):
         from download_queue import Interrupt
 
         self.HOST_IP = host_ip
         self.PORT = port
-        self.public_server = None
         self.interrupt = kill
         self.connection_q = ConnectionQ(USER_COUNT)
+        try:
+            listener = await asyncio.start_server(
+                self._handle_client, self.HOST_IP, self.PORT
+            )
+        except OSError as error:
+            status.send(str(error))
+            return
+        status.send(None)
         print("Ready to receive connections on {}:{}".format(self.HOST_IP, self.PORT))
-        self.main_server = asyncio.ensure_future(
-            asyncio.start_server(self._handle_client, self.HOST_IP, self.PORT)
-        )
         user_count_task = asyncio.ensure_future(self.connection_q.run())
         while self.interrupt.empty():
-            if control.poll():
-                await self.answerControl(control)
             await asyncio.sleep(0)
-        self.main_server.cancel()
+        listener.close()
         user_count_task.cancel()
         print("Shutting down server...")
         sys.exit(1)
@@ -548,13 +530,14 @@ class Client:
         return self.recvInt(s)
 
 
-def server(host_ip, port, kill, USER_COUNT, control):
+def server(host_ip, port, kill, USER_COUNT, status):
+    """Serve files. Sends None to status once listening, or an error message."""
     server = Server()
     event_loop = asyncio.get_event_loop()
     try:
         # Also ends, with an error, when the app is killed and its queues vanish.
         event_loop.run_until_complete(
-            server.run(host_ip, port, kill, USER_COUNT, control)
+            server.run(host_ip, port, kill, USER_COUNT, status)
         )
     except:
         sys.exit(1)

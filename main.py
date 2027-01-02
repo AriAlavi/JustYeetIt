@@ -6,6 +6,7 @@ import gevent
 import multiprocessing
 import threading
 import ctypes
+import ipaddress
 import sys
 import os
 import time
@@ -14,62 +15,74 @@ import upnp
 SERVER_KILL = None
 USERS_CONNECTED = None
 SERVER_PROCESS = None
-SERVER_CONTROL = None
 MANAGER = None
 PORT = 5003
-PUBLIC_ACCESS = None  # (router, public IP) while the port is open
-PUBLIC_ACCESS_LOCK = threading.Lock()
+NOT_HOSTING = {"mode": None, "ip": None}
+HOSTING = NOT_HOSTING  # mode is "custom" or "public" while the server runs
+OPENED_ROUTER = None  # The router on which this app has, or may have, opened the port
+OPENED_FOR_CERTAIN = False  # If not, the port may belong to another computer
+HOSTING_LOCK = threading.Lock()
 
 
-@eel.expose
-def hostServer(server_ip):
-    global hosting
-    global SERVER_KILL
-    global USERS_CONNECTED
+def startServer(ip):
+    """Return once the server is listening, or raise if it cannot."""
     global SERVER_PROCESS
-    global SERVER_CONTROL
+    status, server_end = multiprocessing.Pipe()
+    process = multiprocessing.Process(
+        target=server,
+        args=(ip, PORT, SERVER_KILL, USERS_CONNECTED, server_end),
+    )
+    SERVER_PROCESS = process
+    process.start()
     try:
-        # server(server_ip, 5003)
-        SERVER_CONTROL, server_end = multiprocessing.Pipe()
-        SERVER_PROCESS = multiprocessing.Process(
-            target=server,
-            args=(server_ip, PORT, SERVER_KILL, USERS_CONNECTED, server_end),
-        )
-        hosting = True
-        SERVER_PROCESS.start()
-        threading.Thread(target=closeLeftoverPublicAccess, daemon=True).start()
-        return True
-    except Exception as e:
-        print(e)
-        return False
+        deadline = time.monotonic() + 30
+        while not status.poll(0.5):
+            if not process.is_alive():
+                raise OSError("The server stopped unexpectedly")
+            if time.monotonic() > deadline:
+                raise TimeoutError("The server did not respond")
+        try:
+            error = status.recv()
+        except EOFError:
+            raise OSError("The server stopped unexpectedly")
+        if error:
+            raise OSError(error)
+    except Exception:
+        stopServer()
+        raise
 
 
-def setPublicHost(lan_ip):
-    SERVER_CONTROL.send(lan_ip)
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        if SERVER_CONTROL.poll(0.5):
-            answered_ip, error = SERVER_CONTROL.recv()
-            if answered_ip != lan_ip:
-                continue  # A late answer to a request that timed out.
-            if error:
-                raise OSError(error)
-            return
-        if not SERVER_PROCESS.is_alive():
-            raise OSError("The server is not running")
-    raise TimeoutError("The server did not respond")
+def stopServer():
+    global SERVER_PROCESS
+    process, SERVER_PROCESS = SERVER_PROCESS, None
+    if not process:
+        return
+    if process.is_alive():
+        process.terminate()
+        process.join(timeout=3)
+        if process.is_alive():
+            process.kill()
+            process.join()
+    USERS_CONNECTED[0] = 0
 
 
-def stopPublicHost():
+def closePublicPort():
+    global OPENED_ROUTER
+    if not OPENED_ROUTER:
+        return
+    close = upnp.close_port if OPENED_FOR_CERTAIN else upnp.close_own_port
     try:
-        setPublicHost(None)
-    except Exception as e:
-        print("Failed to stop listening on the LAN address: {}".format(e))
+        close(OPENED_ROUTER, PORT)
+    except Exception:
+        # The router may have moved since, for example by restarting.
+        upnp.close_own_port(upnp.find_router(), PORT, OPENED_FOR_CERTAIN)
+    OPENED_ROUTER = None
 
 
-def closeLeftoverPublicAccess():
-    with PUBLIC_ACCESS_LOCK:
-        if PUBLIC_ACCESS:
+def closeLeftoverPort():
+    """Close a port left open by an earlier run that did not exit cleanly."""
+    with HOSTING_LOCK:
+        if OPENED_ROUTER:
             return
         try:
             upnp.close_own_port(upnp.find_router(), PORT)
@@ -77,73 +90,84 @@ def closeLeftoverPublicAccess():
             print("Could not check for a leftover port mapping: {}".format(e))
 
 
-def openPublicAccess():
-    global PUBLIC_ACCESS
-    with PUBLIC_ACCESS_LOCK:
-        if PUBLIC_ACCESS:
-            return PUBLIC_ACCESS[1]
-        try:
-            router = upnp.find_router()
-            public_ip = upnp.get_public_ip(router)
-            try:
-                # The hosted address may be a VPN's, which the router cannot reach.
-                setPublicHost(router.lanaddr)
-                upnp.open_port(router, PORT)
-            except Exception:
-                stopPublicHost()
-                # The router may have opened the port even though it reported an error.
-                upnp.close_own_port(router, PORT)
-                raise
-        except Exception as e:
-            print("Failed to enable public access: {}".format(e))
-            return None
-        PUBLIC_ACCESS = (router, public_ip)
-        return public_ip
+def hostCustom(ip):
+    startServer(ip)
+    threading.Thread(target=closeLeftoverPort, daemon=True).start()
+    return ip
 
 
-def closePublicAccess():
-    """Return None, or the public IP if the port could not be closed."""
-    global PUBLIC_ACCESS
-    with PUBLIC_ACCESS_LOCK:
-        if not PUBLIC_ACCESS:
-            return None
-        router, public_ip = PUBLIC_ACCESS
-        stopPublicHost()  # Works even if the router no longer responds.
+def hostPublic():
+    global OPENED_ROUTER
+    global OPENED_FOR_CERTAIN
+    router = upnp.find_router()
+    public_ip = upnp.get_public_ip(router)
+    startServer(router.lanaddr)
+    try:
+        upnp.open_port(router, PORT)
+    except Exception as error:
+        stopServer()
+        # The router may have opened the port even though it reported an error.
         try:
+            upnp.close_own_port(router, PORT)
+        except Exception:
+            OPENED_ROUTER, OPENED_FOR_CERTAIN = router, False
+            raise OSError(
+                "{}. Port {} may still be open on the router".format(error, PORT)
+            )
+        raise
+    OPENED_ROUTER, OPENED_FOR_CERTAIN = router, True
+    return public_ip
+
+
+def changeHosting(mode, ip):
+    global HOSTING
+    with HOSTING_LOCK:
+        HOSTING = NOT_HOSTING
+        error = None
+        try:
+            stopServer()
             try:
-                upnp.close_port(router, PORT)
-            except Exception:
-                # The router may have moved since, for example by restarting.
-                upnp.close_own_port(upnp.find_router(), PORT)
+                closePublicPort()
+            except Exception as e:
+                error = "Port {} may still be open on the router: {}".format(PORT, e)
+            if mode == "custom":
+                ip = str(ipaddress.IPv4Address(ip))
+                # A port that is still open would expose this server publicly.
+                if OPENED_ROUTER and ip in (OPENED_ROUTER.lanaddr, "0.0.0.0"):
+                    raise OSError(error)
+                HOSTING = {"mode": mode, "ip": hostCustom(ip)}
+            elif mode == "public":
+                HOSTING = {"mode": mode, "ip": hostPublic()}
+                error = None
         except Exception as e:
-            print("Failed to disable public access: {}".format(e))
-            return public_ip
-        PUBLIC_ACCESS = None
-        return None
+            error = str(e) or type(e).__name__
+        if error:
+            print("Hosting error: {}".format(error))
+        return {**HOSTING, "error": error}
 
 
 @eel.expose
-def setPublicAccess(enabled):
-    # Router calls take seconds, so keep them off the thread that serves the UI.
-    action = openPublicAccess if enabled else closePublicAccess
-    return gevent.get_hub().threadpool.apply(action)
+def setHosting(mode, ip=None):
+    """Host in the given mode, or stop if it is None. Replaces any current hosting."""
+    # This can take seconds, so keep it off the thread that serves the UI.
+    return gevent.get_hub().threadpool.apply(changeHosting, (mode, ip))
+
+
+def settledHosting():
+    with HOSTING_LOCK:
+        return HOSTING
 
 
 @eel.expose
-def getPublicAccess():
-    return PUBLIC_ACCESS[1] if PUBLIC_ACCESS else None
+def getHosting():
+    """Return the current hosting, after waiting for any change in progress."""
+    return gevent.get_hub().threadpool.apply(settledHosting)
 
 
 @eel.expose
 def users_connected():
     global USERS_CONNECTED
     return USERS_CONNECTED[0]
-
-
-@eel.expose
-def checkHosting():
-    global hosting
-    return hosting
 
 
 @eel.expose
@@ -248,13 +272,10 @@ def main():
     global DOWNLOAD_QUEUE
     global generate_hash_lists
     global action_queue
-    global hosting
     global SERVER_KILL
     global USERS_CONNECTED
-    global SERVER_PROCESS
     global MANAGER
     print("Starting setup...")
-    hosting = False
     setup()
     print("Setup complete")
     print("Starting queues...")
@@ -287,12 +308,7 @@ def main():
             eel.sleep(120)
     finally:
         action_queue.put({"function": "stop", "args": ()})
-        if SERVER_PROCESS and SERVER_PROCESS.is_alive():
-            SERVER_PROCESS.terminate()
-            SERVER_PROCESS.join(timeout=3)
-            if SERVER_PROCESS.is_alive():
-                SERVER_PROCESS.kill()
-                SERVER_PROCESS.join()
+        stopServer()
         if p.is_alive():
             p.terminate()
             p.join(timeout=3)
@@ -300,7 +316,7 @@ def main():
                 p.kill()
                 p.join()
         # After the server is gone, so a slow router cannot keep it running.
-        closePublicAccess()
+        changeHosting(None, None)
         MANAGER.shutdown()
         print("Execution complete")
 

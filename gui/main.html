@@ -69,11 +69,6 @@
         overflow: hidden;
     }
 
-    #host_server {
-        width: 100px;
-        height: 40px;
-    }
-
     .file {
         width: calc(100% - 12px);
         text-overflow: ellipsis;
@@ -194,6 +189,232 @@
     .q_data div {
         flex: 1;
     }
+
+    #hostServer {
+        display: flex;
+        flex-direction: column;
+        min-height: max(30%, 260px);
+        box-sizing: border-box;
+        padding: 16px;
+        border-top: 1px solid #514949;
+        background: #302b2b;
+        color: #fff8f3;
+        font: 14px/1.45 "Segoe UI", sans-serif;
+        container-type: inline-size;
+    }
+
+    #hostServer * {
+        box-sizing: border-box;
+    }
+
+    #hostServer [hidden] {
+        display: none;
+    }
+
+    #hostServer button,
+    #hostServer input,
+    #hostServer output {
+        margin: 0;
+        padding: 0;
+        border: none;
+        background: none;
+        color: inherit;
+        font: inherit;
+    }
+
+    #hostServer button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        width: auto;
+        height: auto;
+        cursor: pointer;
+    }
+
+    #hostServer button:disabled {
+        cursor: default;
+    }
+
+    #hostServer button:enabled:hover {
+        filter: brightness(1.2);
+    }
+
+    #hostServer :focus-visible {
+        outline: 2px solid #ffb797;
+        outline-offset: 2px;
+    }
+
+    #hostServer svg {
+        flex: none;
+        width: 18px;
+        height: 18px;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 1.7;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+    }
+
+    .hs-header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+    }
+
+    .hs-header strong {
+        font-size: 17px;
+        font-weight: 600;
+        letter-spacing: -.35px;
+    }
+
+    #hostServer #hostEnabled {
+        border-radius: 20px;
+        color: #cec4c2;
+        font-size: 13px;
+    }
+
+    #hostEnabled i {
+        width: 34px;
+        height: 20px;
+        padding: 3px;
+        border-radius: 20px;
+        background: #766c6b;
+    }
+
+    #hostEnabled i::after {
+        content: "";
+        display: block;
+        width: 14px;
+        height: 14px;
+        border-radius: 50%;
+        background: white;
+    }
+
+    #hostServer #hostEnabled[aria-checked=true] {
+        color: #a5e6c5;
+    }
+
+    #hostEnabled[aria-checked=true] i {
+        background: #a5e6c5;
+    }
+
+    #hostEnabled[aria-checked=true] i::after {
+        margin-left: auto;
+        background: #24332c;
+    }
+
+    #hostSettings {
+        flex: 1;
+        margin: 18px 0;
+    }
+
+    .hs-modes {
+        display: flex;
+        gap: 3px;
+        padding: 4px;
+        border-radius: 10px;
+        background: #211e1e;
+    }
+
+    #hostServer .hs-modes button {
+        flex: 1;
+        min-width: 0;
+        padding: 8px 0;
+        border-radius: 7px;
+        color: #d6cdca;
+        font-weight: 500;
+    }
+
+    #hostServer .hs-modes [aria-pressed=true] {
+        background: #ffb293;
+        color: #3d2118;
+        font-weight: 600;
+    }
+
+    #hostAddressLabel {
+        display: block;
+        margin: 18px 0 7px;
+        color: #d9cfcc;
+        font-size: 13px;
+    }
+
+    .hs-address {
+        display: flex;
+        align-items: center;
+        height: 44px;
+        padding: 0 6px 0 12px;
+        border: 1px solid #5b5250;
+        border-radius: 8px;
+        background: #221f1f;
+    }
+
+    .hs-address:focus-within {
+        border-color: #ffb293;
+    }
+
+    .hs-address:has(input[aria-invalid=true]:not([hidden])) {
+        border-color: #ff7a5c;
+    }
+
+    #hostServer .hs-address input,
+    #hostServer .hs-address output {
+        flex: 1;
+        width: 0;
+        outline: none;
+        font: 17px Consolas, monospace;
+    }
+
+    #hostServer .hs-address output.pending {
+        color: #bfb4b1;
+    }
+
+    #hostServer #copyPublicIP {
+        width: 32px;
+        height: 32px;
+        border-radius: 6px;
+        color: #ffb293;
+    }
+
+    #hostServer footer {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding-top: 13px;
+        border-top: 1px solid #514949;
+        color: #cfc5c2;
+        font-size: 13px;
+    }
+
+    #hostDisabled {
+        margin: auto;
+        color: #cfc5c2;
+        text-align: center;
+    }
+
+    #hostServer #hostDisabled svg {
+        display: block;
+        width: 36px;
+        height: 36px;
+        margin: 0 auto 14px;
+    }
+
+    @container (max-width: 220px) {
+        .hs-modes svg {
+            display: none;
+        }
+
+        #hostServer .hs-address input,
+        #hostServer .hs-address output {
+            font-size: 14px;
+        }
+
+        .hs-address {
+            padding-left: 8px;
+        }
+    }
 </style>
 
 <div class="main" style="height: 99%; display: flex;">
@@ -211,25 +432,43 @@
 
             </div>
         </div>
-        <div style="min-height: 30%; padding-bottom: 4px; border: 1px solid black;" align="center">
-            <div style="font-size: 20px; margin-top: 4px;">Host Server</div>
-            <form style="width: 100%;" onsubmit="hostServer(); return false;">
-                <input id="hostIP" type="text" minlength="7" maxlength="15" size="15"
-                    pattern="^((\d{1,2}|1\d\d|2[0-4]\d|25[0-5])\.){3}(\d{1,2}|1\d\d|2[0-4]\d|25[0-5])$"
-                    style="width: 100%;" placeholder="127.0.0.0">
-            </form>
-            <div id="hostingServer" style="color: green; font-size: 24px;" hidden>
-                Hosting Server...
+        <section id="hostServer" aria-label="Host server">
+            <div class="hs-header">
+                <strong>Host server</strong>
+                <button id="hostEnabled" type="button" role="switch" aria-label="Host server" aria-checked="false"
+                    onclick="toggleHosting()" disabled><span id="hostEnabledText">Loading&hellip;</span><i></i></button>
             </div>
-            <div class="connected" style="margin-top: 10%;" hidden>
-                Connected users: <span id="connected"></span>
+            <div id="hostDisabled" hidden>
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v9M6 6a9 9 0 1 0 12 0" /></svg>
+                Enable hosting to choose<br>an address.
             </div>
-            <div id="publicAccessArea" style="margin-top: 4px;" hidden>
-                <label><input id="publicAccess" type="checkbox" onchange="setPublicAccess()">Public access</label>
-                <div id="publicIP" style="font-size: 12px;"></div>
+            <div id="hostSettings" hidden>
+                <div class="hs-modes">
+                    <button id="customMode" type="button" onclick="setHostMode('custom')">
+                        <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 16 16 4q1-1 2 0l2 2q1 1 0 2L8 20l-5 1zM14 6l4 4" /></svg>Custom
+                    </button>
+                    <button id="publicMode" type="button" onclick="setHostMode('public')">
+                        <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><ellipse cx="12" cy="12" rx="4" ry="9" /><path d="M3 12h18" /></svg>Public
+                    </button>
+                </div>
+                <span id="hostAddressLabel"></span>
+                <div class="hs-address">
+                    <input id="hostIP" aria-labelledby="hostAddressLabel" placeholder="192.168.1.10" maxlength="15"
+                        spellcheck="false" autocomplete="off" oninput="this.removeAttribute('aria-invalid')"
+                        onchange="commitHostIP()" onkeydown="if (event.key === 'Enter') commitHostIP()">
+                    <output id="publicIP" aria-labelledby="hostAddressLabel"></output>
+                    <button id="copyPublicIP" type="button" aria-label="Copy public IPv4" title="Copy address"
+                        onclick="copyPublicIP()">
+                        <svg aria-hidden="true" viewBox="0 0 24 24" id="copyIcon"><rect x="8" y="8" width="12" height="13" rx="2" /><path d="M15 5V4q0-1-2-1H5Q3 3 3 5v9q0 2 2 2" /></svg>
+                        <svg aria-hidden="true" viewBox="0 0 24 24" id="copiedIcon" style="display: none;"><path d="m4 12 5 5L20 6" /></svg>
+                    </button>
+                </div>
             </div>
-
-        </div>
+            <footer id="hostFooter" hidden>
+                <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5" /><path d="M2 20v-1a7 5 0 0 1 14 0v1M16 5a3.5 3.5 0 0 1 0 6.5M18 15q4 1 4 5" /></svg>
+                <span id="hostStatus"></span>
+            </footer>
+        </section>
     </div>
     <div class="fileArea" style="height: 100%; flex: 3">
         <div class="topFilesArea" style="width: 100%; font-size: 24px;" align="center">
@@ -250,7 +489,7 @@
 
 <script>
     loadHosts();
-    checkHosting();
+    loadHosting();
     refreshQueueForever();
     updateConnected();
     let selected_ip = null;
