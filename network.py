@@ -2,9 +2,10 @@ import socket
 import time
 import sys
 import asyncio
-import pickle
+import json
 import re
 import os
+from pathlib import Path, PureWindowsPath
 import eel
 from signal import SIGINT, SIGTERM
 import functools
@@ -13,7 +14,39 @@ from statistics import mean
 
 BYTES_TO_SEND = 1024 * 1024 * 128  # 128 megabytes
 FILES_LOCATION = "files"
+MAX_FILE_LIST_BYTES = 16 * 1024 * 1024
 INCOMPLETE_FILES_LOCATION = "incomplete"
+
+
+class DownloadPathError(ValueError):
+    pass
+
+
+class FileListTooLarge(ValueError):
+    pass
+
+
+def validate_file_name(name):
+    if not isinstance(name, str) or any(c in name for c in ("\\", ":", "\0")):
+        raise ValueError("Invalid file name")
+    name.encode("utf-8")
+    for part in name.split("/"):
+        if not part or part.endswith((".", " ")) or PureWindowsPath(part).is_reserved():
+            raise ValueError("Invalid path component")
+
+
+def download_path(directory, name):
+    try:
+        validate_file_name(name)
+        root = Path(directory).resolve()
+        target = root / name
+        # Resolve existing symlinks and Windows junctions before writing.
+        parents = target.resolve().parents
+    except (ValueError, RuntimeError, OSError) as error:
+        raise DownloadPathError("Cannot verify the download path") from error
+    if root not in parents:
+        raise DownloadPathError("Download path escapes its directory")
+    return target
 
 
 class BufferInstance:
@@ -121,7 +154,7 @@ class ConnectionQ:
 
 class Server:
     async def sendInt(self, w, givenInt: int):
-        assert givenInt > 0
+        assert givenInt >= 0
         data_length_in_bytes = givenInt.to_bytes(
             7, byteorder="big"
         )  # Please don't use files larger than 1 Pentabyte, thank you
@@ -166,10 +199,17 @@ class Server:
             for file in filenames:
                 full_path = os.path.join(root, file)
                 rel_path = os.path.relpath(full_path, FILES_LOCATION).replace("\\", "/")
+                try:
+                    validate_file_name(rel_path)
+                except ValueError:
+                    continue  # Only advertise names the client can represent.
                 files.append(rel_path)
-        pickled_files = pickle.dumps(files)
-        await self.sendDataLength(w, pickled_files)
-        w.write(pickled_files)
+        payload = json.dumps(files, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        await self.sendDataLength(w, payload)
+        # An oversized length signals an error. The client closes immediately.
+        if len(payload) > MAX_FILE_LIST_BYTES:
+            return
+        w.write(payload)
         await w.drain()
 
     def _resolve_file_path(self, file_name):
@@ -193,6 +233,8 @@ class Server:
 
         await self.sendInt(w, file_length)
         await self.sendInt(w, bytes_remain)
+        if bytes_remain == 0:
+            return
 
         with open(file_path, "rb") as file:
             file.seek(starting_byte)
@@ -288,8 +330,18 @@ class Client:
         )  # Please don't use files larger than 1 Pentabyte, thank you
         s.send(data_length_in_bytes)
 
+    @staticmethod
+    def _recv_exact(s, size):
+        data = bytearray()
+        while len(data) < size:
+            chunk = s.recv(min(size - len(data), 65536))
+            if not chunk:
+                raise EOFError("Connection closed before response was complete")
+            data.extend(chunk)
+        return data
+
     def recvInt(self, s):
-        int_in_bytes = s.recv(7)
+        int_in_bytes = self._recv_exact(s, 7)
         return int.from_bytes(int_in_bytes, byteorder="big")
 
     def sendDataLength(self, s, data):
@@ -329,19 +381,22 @@ class Client:
         return self.recvInt(s)
 
     def getFileList(self):
-        s = self.getSocket()
-        s.send(b"\x00")
-        file_size_length = self.getDataLength(s)
-        bytes_got = 0
-        chunks = []
-        while bytes_got < file_size_length:
-            bytes_to_get = min(1024, file_size_length - bytes_got)
-            current = s.recv(bytes_to_get)
-            chunks.append(current)
-            bytes_got += len(current)
-        byte_data = b"".join(chunks)
-        s.close()
-        return pickle.loads(byte_data)
+        with self.getSocket() as s:
+            s.sendall(b"\x00")
+            size = self.getDataLength(s)
+            if size > MAX_FILE_LIST_BYTES:
+                raise FileListTooLarge(
+                    f"The host's file list exceeds the {MAX_FILE_LIST_BYTES // 1048576} MiB limit. "
+                    "Ask the host to share fewer files."
+                )
+            payload = self._recv_exact(s, size)
+
+        files = json.loads(payload.decode("utf-8"))
+        if not isinstance(files, list):
+            raise ValueError("Expected a JSON array of file names")
+        for path in files:
+            validate_file_name(path)
+        return files
 
     def getTempFiles(self, file_name):
         assert isinstance(file_name, str)
@@ -349,7 +404,7 @@ class Client:
         for current_file_name in os.listdir(INCOMPLETE_FILES_LOCATION):
             if checkCorrectFile(file_name, current_file_name):
                 temp_files.append(
-                    os.path.join(INCOMPLETE_FILES_LOCATION, current_file_name)
+                    str(download_path(INCOMPLETE_FILES_LOCATION, current_file_name))
                 )
         if len(temp_files) == 0:
             return []
@@ -380,10 +435,9 @@ class Client:
         if progress:
             assert isinstance(progress, DownloadProgress)
             assert progress and interrupt and action_queue
-        MASTER_FILE_PATH = os.path.join(FILES_LOCATION, file_name.replace("/", os.sep))
-        os.makedirs(os.path.dirname(MASTER_FILE_PATH), exist_ok=True)
+        destination = download_path(FILES_LOCATION, file_name)
+        destination.parent.mkdir(parents=True, exist_ok=True)
         flat_name = file_name.replace("/", "_")
-        TEMP_FILE_PATH = os.path.join(INCOMPLETE_FILES_LOCATION, flat_name)
         temp_files = self.getTempFiles(flat_name)
         if temp_files:
             starting_byte = (len(temp_files)) * BYTES_TO_SEND
@@ -394,15 +448,23 @@ class Client:
         while (not file_length or starting_byte < file_length) and (
             not progress or not progress.paused
         ):
+            temp_file_name = download_path(
+                INCOMPLETE_FILES_LOCATION, f"{flat_name}.{len(temp_files)}"
+            )
             s = self.getSocket()
             s.send(b"\x01")
             self.sendStr(s, file_name)
             self.sendInt(s, starting_byte)
             file_length = self.recvInt(s)
             to_recieve_length = self.recvInt(s)
+            if to_recieve_length == 0:
+                s.close()
+                # Only an explicit zero at EOF confirms all chunks are present.
+                if starting_byte != file_length:
+                    raise ValueError("Unexpected zero-length chunk before file completion")
+                break
             overall_download_length = starting_byte
             bytes_recieved = 0
-            temp_file_name = TEMP_FILE_PATH + ".{}".format(len(temp_files))
             file = open(temp_file_name, "wb")
             i = 0
             new_buffer_size_start = (self.buffer.getSize() // 1024) * 1024
@@ -439,7 +501,7 @@ class Client:
             s.close()
         if progress and progress.paused:
             return False
-        master_file = open(MASTER_FILE_PATH, "wb")
+        master_file = open(download_path(FILES_LOCATION, file_name), "wb")
         for temp_file in temp_files:
             file = open(temp_file, "rb")
             master_file.write(file.read())
@@ -452,7 +514,7 @@ class Client:
         return True
 
     def requestFileSize(self, file_name):
-        assert isinstance(file_name, str)
+        validate_file_name(file_name)
         s = self.getSocket()
         s.send(b"\x02")
         self.sendStr(s, file_name)

@@ -51,6 +51,9 @@ def getFiles(ip):
     eel.sleep(0.5)
     try:
         return client.getFileList()
+    except FileListTooLarge as error:
+        eel.showFileListError(str(error))
+        return []
     except:
         return []
 
@@ -62,6 +65,11 @@ def getQueue():
 
 @eel.expose
 def addToQueue(file_name, ip, port=5003):
+    try:
+        download_path(FILES_LOCATION, file_name)
+    except DownloadPathError as error:
+        eel.showFileListError(f"Cannot queue {file_name}. {error}.")
+        return False
     client = Client(ip, port)
     filesize = client.requestFileSize(file_name)
     progress = DownloadProgress(file_name, filesize, ip, port)
@@ -80,17 +88,30 @@ def addFolderToQueue(folder_name, ip, port=5003):
         client = Client(ip, port)
         try:
             all_files = client.getFileList()
+        except FileListTooLarge as error:
+            eel.showFileListError(str(error))
+            return
         except:
             return
         folder_prefix = folder_name + "/"
         folder_files = [f for f in all_files if f.startswith(folder_prefix)]
+        blocked = 0
         for file_name in folder_files:
             try:
+                download_path(FILES_LOCATION, file_name)
                 filesize = client.requestFileSize(file_name)
-            except:
+            except DownloadPathError:
+                blocked += 1
+                continue
+            except Exception:
                 continue
             progress = DownloadProgress(file_name, filesize, ip, port)
             action_queue.put({"function": "add", "args": (progress,)})
+        if blocked:
+            eel.showFileListError(
+                f"Skipped {blocked} unsafe download path(s) in {folder_name}. "
+                "Check for links outside the download folder."
+            )
 
     threading.Thread(target=_enqueue, daemon=True).start()
     return True

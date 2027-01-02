@@ -1,5 +1,5 @@
 import pickle
-from network import INCOMPLETE_FILES_LOCATION, checkCorrectFile, Client
+from network import INCOMPLETE_FILES_LOCATION, checkCorrectFile, Client, DownloadPathError
 from multiprocessing import Queue, Manager
 from threading import Thread
 import os
@@ -15,6 +15,8 @@ INTERRUPTED_SENTINEL = "INTERRUPTED"
 
 
 class DownloadProgress:
+    path_error = None  # Also applies to entries saved before this field existed.
+
     def __init__(self, filename, filesize, serverIP, serverPort=5003):
         assert isinstance(filename, str)
         assert isinstance(filesize, int)
@@ -60,6 +62,8 @@ class DownloadProgress:
     #     client = Client(self.serverIP, self.serverPort)
     #     client.requestFile(self.filename)
     def getPrecent(self) -> float:
+        if self.filesize == 0:
+            return float(self.complete)
         return self.downloaded / self.filesize
 
     def getTimeRemains(self) -> str:
@@ -102,6 +106,7 @@ class DownloadProgress:
             "ip": self.serverIP,
             "hash": self.uniqueHash(),
             "paused": self.paused,
+            "path_error": self.path_error,
             "percent": self.getPrecent(),
             "complete": self.complete,
             "remains": self.getTimeRemains(),
@@ -200,7 +205,16 @@ class DownloadQueue:
         obj = self.findFromUniqueHash(uniqueHash)
         if obj:
             obj.paused = not obj.paused
+            if not obj.paused:
+                obj.path_error = None
         self.save()
+
+    def block_path(self, uniqueHash, message):
+        obj = self.findFromUniqueHash(uniqueHash)
+        if obj and not obj.complete:
+            obj.paused = True
+            obj.download_speed = 0
+            obj.path_error = message
 
     def complete(self, uniqueHash):
         obj = self.findFromUniqueHash(uniqueHash)
@@ -240,10 +254,11 @@ class DownloadQueue:
         "remove": remove,
         "stop": stop,
         "pause": pause,
+        "block_path": block_path,
         "complete": complete,
         "kill_reference": kill_reference,
     }
-    STATE_CHANGING_FUNCTIONS = ["add", "remove", "pause", "complete"]
+    STATE_CHANGING_FUNCTIONS = ["add", "remove", "pause", "complete", "block_path"]
 
     def run(self):
         self.createDownloads()
@@ -314,6 +329,14 @@ def downloadFromProgress(download_progress, interrupt, action_queue, download_qu
             if result:
                 break
             # result == False means the download was paused cleanly
+            return
+        except DownloadPathError as error:
+            # Let the queue owner change the active set and start the next item.
+            if not interrupt.interrupt:
+                action_queue.put({
+                    "function": "block_path",
+                    "args": (download_progress.uniqueHash(), str(error)),
+                })
             return
         except Exception as e:
             if interrupt.interrupt:
