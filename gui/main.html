@@ -489,9 +489,8 @@
 
 <script>
     loadHosts();
-    loadHosting();
     refreshQueueForever();
-    updateConnected();
+    updateHosting();
     let selected_ip = null;
     document.addEventListener('click', function (e) {
         if (!e.target || e.target.classList.contains("disabled")) {

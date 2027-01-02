@@ -97,9 +97,10 @@ const IPV4 = /^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[
 // What the user has chosen. The server follows it through applyHosting().
 const hostChoice = { enabled: false, mode: "custom", customIP: "" };
 // What the server is doing. mode is null while it is not hosting.
-// Unknown until loadHosting() finishes, which enables the switch.
+// Unknown until the first syncHosting(), which enables the switch.
 let hosting = null;
 let applyingHosting = false;
+let hostingChanges = 0;
 let requestedHosting = null;
 let queuedStop = null;
 let connectedUsers = 0;
@@ -119,7 +120,8 @@ function renderHosting() {
     if (!hosting) return;
     const { enabled, mode } = hostChoice;
     const isPublic = mode == "public";
-    const live = !applyingHosting && hosting.mode != null;
+    const changing = applyingHosting || hosting.changing;
+    const live = !changing && hosting.mode != null;
     const publicIP = live && hosting.mode == "public" ? hosting.ip : null;
 
     document.getElementById("hostEnabled").setAttribute("aria-checked", enabled);
@@ -141,7 +143,7 @@ function renderHosting() {
     document.getElementById("copyPublicIP").hidden = !publicIP;
 
     let status = "Not hosting";
-    if (applyingHosting) {
+    if (changing) {
         status = wantedHosting().mode ? "Starting\u2026" : "Stopping\u2026";
     } else if (live) {
         status = connectedUsers + " connected user" + (connectedUsers == 1 ? "" : "s");
@@ -159,6 +161,7 @@ async function applyHosting() {
         return;
     }
     applyingHosting = true;
+    hostingChanges++;
     let error = null;
     try {
         while (!sameHosting(wantedHosting(), hosting)) {
@@ -187,11 +190,13 @@ async function applyHosting() {
         queuedStop = null;
         renderHosting();
     }
-    if (error) {
-        // Let the panel repaint before the alert blocks the page.
-        await sleep(50);
-        alert((hosting.mode ? "Hosting, but there was a problem.\n" : "Not hosting.\n") + error);
-    }
+    if (error) await showHostingError(error);
+}
+
+async function showHostingError(error) {
+    // Let the panel repaint before the alert blocks the page.
+    await sleep(50);
+    alert((hosting.mode ? "Hosting, but there was a problem.\n" : "Not hosting.\n") + error);
 }
 
 function toggleHosting() {
@@ -232,18 +237,29 @@ async function copyPublicIP() {
     showCopied(false);
 }
 
-async function loadHosting() {
-    hosting = await eel.getHosting()();
-    if (hosting.mode) {
-        hostChoice.enabled = true;
-        hostChoice.mode = hosting.mode;
-        if (hosting.mode == "custom") {
-            hostChoice.customIP = hosting.ip;
-            document.getElementById("hostIP").value = hosting.ip;
+// Follows changes made elsewhere: by another page, before a reload, or by the
+// server stopping on its own.
+async function syncHosting() {
+    const before = hostingChanges;
+    const current = await eel.getHosting()();
+    if (applyingHosting || before != hostingChanges) return;
+    const previous = hosting || { mode: null, ip: null, changing: false };
+    hosting = current;
+    document.getElementById("hostEnabled").disabled = false;
+    if (current.mode != previous.mode || current.ip != previous.ip) {
+        hostChoice.enabled = current.mode != null;
+        if (current.mode) hostChoice.mode = current.mode;
+        if (current.mode == "custom") {
+            hostChoice.customIP = current.ip;
+            document.getElementById("hostIP").value = current.ip;
+            document.getElementById("hostIP").removeAttribute("aria-invalid");
         }
     }
-    document.getElementById("hostEnabled").disabled = false;
     renderHosting();
+    const wasActive = previous.mode || previous.changing;
+    if (wasActive && !current.mode && !current.changing && current.error) {
+        await showHostingError(current.error);
+    }
 }
 
 function clearFiles() {
@@ -469,11 +485,15 @@ async function removeQueue(uniqueHash) {
     await eel.removeFromQueue(uniqueHash)();
 }
 
-async function updateConnected() {
+async function updateHosting() {
     while (true) {
+        await syncHosting();
+        try {
+            connectedUsers = await getUserCount();
+        } catch (error) {
+            console.error(error);  // Keep following the server's state.
+        }
         await sleep(1000);
-        connectedUsers = await getUserCount();
-        renderHosting();
     }
 
 }

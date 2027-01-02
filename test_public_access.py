@@ -2,10 +2,10 @@ import asyncio
 import multiprocessing
 import socket
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from threading import Thread
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import main
 import network
@@ -69,6 +69,49 @@ class TestServerProcess(unittest.TestCase):
                 socket.create_connection(("127.0.0.1", self.port), timeout=5)
             self.assertEqual(main.USERS_CONNECTED[0], 0)
 
+    def test_death_is_noticed(self):
+        with patch.object(main, "HOSTING", main.NOT_HOSTING), patch.object(
+            main, "closeLeftoverPort"
+        ):
+            self.assertEqual(main.changeHosting("custom", "127.0.0.1")["error"], None)
+            main.SERVER_PROCESS.kill()
+            deadline = time.monotonic() + 10
+            while not main.getHosting()["error"] and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertIn("unexpectedly", main.getHosting()["error"])
+
+    def test_lost_user_count_does_not_prevent_stopping(self):
+        main.startServer("127.0.0.1")
+        process = main.SERVER_PROCESS
+        count = MagicMock()
+        count.__setitem__.side_effect = BrokenPipeError
+        with patch.object(main, "USERS_CONNECTED", count):
+            main.stopServer()
+        self.assertFalse(process.is_alive())
+
+    def test_closing_just_before_the_process_starts_leaves_nothing_running(self):
+        started = []
+        start = multiprocessing.Process.start
+
+        def close_then_start(process):
+            main.CLOSING = True
+            main.stopServer()
+            start(process)
+            started.append(process)
+
+        with patch.object(main, "CLOSING", False), patch.object(
+            multiprocessing.Process, "start", close_then_start
+        ):
+            with self.assertRaisesRegex(OSError, "closing"):
+                main.startServer("127.0.0.1")
+        self.assertFalse(started[0].is_alive())
+
+    def test_nothing_starts_while_the_app_closes(self):
+        with patch.object(main, "CLOSING", True):
+            with self.assertRaisesRegex(OSError, "closing"):
+                main.startServer("127.0.0.1")
+        self.assertIsNone(main.SERVER_PROCESS)
+
     def test_address_of_another_computer_is_reported(self):
         with self.assertRaises(OSError):
             main.startServer("192.0.2.1")
@@ -87,6 +130,7 @@ class TestHosting(unittest.TestCase):
             patch.object(main, "HOSTING", main.NOT_HOSTING),
             patch.object(main, "OPENED_ROUTER", None),
             patch.object(main, "OPENED_FOR_CERTAIN", False),
+            patch.object(main, "SERVER_PROCESS", Mock()),
             patch.object(main.threading, "Thread"),
         ):
             patcher.start()
@@ -98,9 +142,8 @@ class TestHosting(unittest.TestCase):
 
     def host(self, mode, ip=None):
         result = main.changeHosting(mode, ip)
-        self.assertEqual(
-            main.getHosting(), {"mode": result["mode"], "ip": result["ip"]}
-        )
+        self.assertEqual(main.getHosting(), result)
+        self.assertFalse(result["changing"])
         return result["mode"], result["ip"], result["error"]
 
     def fail_to_close_port(self):
@@ -204,19 +247,60 @@ class TestHosting(unittest.TestCase):
         self.router.deleteportmapping.side_effect = Exception("NoSuchEntryInArray")
         self.assertEqual(self.host("custom", "192.168.0.2")[0], "custom")
 
-    def test_state_is_not_reported_mid_change(self):
-        answers = []
-        reader = Thread(target=lambda: answers.append(main.settledHosting()))
-
-        def open_port(*_):
-            reader.start()
-            reader.join(0.2)
-            self.assertEqual(answers, [])
-
-        self.router.addportmapping.side_effect = open_port
+    def test_requested_state_is_reported_mid_change(self):
+        seen = []
+        self.router.addportmapping.side_effect = lambda *_: seen.append(
+            main.getHosting()
+        )
         self.host("public")
-        reader.join(5)
-        self.assertEqual(answers, [{"mode": "public", "ip": "8.8.8.8"}])
+        self.assertEqual(
+            seen, [{"mode": "public", "ip": None, "changing": True, "error": None}]
+        )
+
+    def test_server_that_dies_is_reported_and_its_port_closed(self):
+        self.host("public")
+        process = Mock()
+        during = []
+        self.router.deleteportmapping.side_effect = lambda *_: during.append(
+            main.getHosting()
+        )
+        with patch.object(main, "SERVER_PROCESS", process):
+            main.watchServer(process)
+        self.assertEqual(during, [{**main.NOT_HOSTING, "changing": True}])
+        self.assertEqual(
+            main.getHosting(),
+            {**main.NOT_HOSTING, "error": "The server stopped unexpectedly"},
+        )
+        self.router.deleteportmapping.assert_called_once_with(5003, "TCP")
+
+    def test_closing_while_the_port_opens_is_not_reported_as_hosting(self):
+        def close_app(*_):
+            main.SERVER_PROCESS = None
+
+        self.router.addportmapping.side_effect = close_app
+        mode, _, error = self.host("public")
+        self.assertIsNone(mode)
+        self.assertIn("closing", error)
+        # The port did open, so the final cleanup closes it.
+        self.host(None)
+        self.router.deleteportmapping.assert_called_once_with(5003, "TCP")
+
+    def test_server_that_was_replaced_is_ignored(self):
+        self.host("public")
+        main.watchServer(Mock())
+        self.assertEqual(main.getHosting()["mode"], "public")
+        self.router.deleteportmapping.assert_not_called()
+
+    def test_leftover_check_does_not_block_changes_during_discovery(self):
+        locked = []
+
+        def discover():
+            locked.append(main.HOSTING_LOCK.locked())
+            return self.router
+
+        with patch.object(upnp, "find_router", side_effect=discover):
+            main.closeLeftoverPort()
+        self.assertEqual(locked, [False])
 
     def test_router_without_public_address(self):
         self.router.externalipaddress.return_value = "100.64.0.1"
